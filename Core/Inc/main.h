@@ -54,7 +54,9 @@ extern "C" {
 void Error_Handler(void);
 
 /* USER CODE BEGIN EFP */
-
+void Stepper_Tick(void);                               // 【最新改动】系统每毫秒调用一次，给 TB6600 发脉冲。
+uint8_t Bluetooth_TimerDue(void);  // [新改动] 给系统时钟用，检查是否到连调或停车的时间。
+void Bluetooth_ProcessTimer(void); // [新改动] 给串口 1 中断用，收完指令再执行到点的动作。
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/

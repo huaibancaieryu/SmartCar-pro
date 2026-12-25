@@ -188,7 +188,10 @@ void SysTick_Handler(void)
   /* USER CODE END SysTick_IRQn 0 */
   HAL_IncTick();
   /* USER CODE BEGIN SysTick_IRQn 1 */
-
+  Stepper_Tick();                                      // 【最新改动】单独给步进电机计时，蓝牙没发新字节也能继续走。
+  if (Bluetooth_TimerDue()) {                // [新改动] 到了连调或停车的时间，才通知串口 1。
+    HAL_NVIC_SetPendingIRQ(USART1_IRQn);     // [新改动] 请求执行串口中断，不会给手机发数据，也不会伪造按键。
+  }                                         // [新改动] 没到时间就直接结束本次检查。
   /* USER CODE END SysTick_IRQn 1 */
 }
 
@@ -209,7 +212,7 @@ void USART1_IRQHandler(void)
   /* USER CODE END USART1_IRQn 0 */
   HAL_UART_IRQHandler(&huart1);
   /* USER CODE BEGIN USART1_IRQn 1 */
-
+  Bluetooth_ProcessTimer(); // [新改动] 上一行 HAL 已先处理收到的字节，包括松手的 05。现在再检查定时动作。
   /* USER CODE END USART1_IRQn 1 */
 }
 
