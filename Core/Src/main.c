@@ -36,6 +36,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+//【调参区】
 #define NOT_RECEIVE    4000  // 4 秒没收到有效指令，车轮停车，夹爪停止连调。
 #define CLAW_HOLD_MS    100  // 按住按钮 200 毫秒，舵机才开始连调。(不要写成400，否则短按按钮之后舵机停不下来）
 #define CLAW_REPEAT_MS  20  // 舵机连调时，每隔 100 毫秒调 1 度。
@@ -47,10 +48,11 @@
 #define CLAW_OPEN_ANGLE     75   // 张开，放下方块
 #define CLAW_50MM_ANGLE    100   // 夹 50 mm 大方块
 #define CLAW_30MM_ANGLE    115   // 夹 30 mm 小方块
-// 【最新改动】===== 步进电机调参区，平时只改下面 4 个整数 =====
-#define STEP_ANGLE_DEG    90U      // 【最新改动】点一下 1C 或 1D 转多少度。想转半圈就填 180U。
-#define STEP_HALF_MS      1U       // 【最新改动】高、低电平各 1毫秒，每秒发 250 个脉冲。数值越小，转得越快。4U 减慢。
-#define STEP_TIMEOUT_MS   4000U    // 【最新改动】最后一次收到转动指令后，最多转多久。1000 毫秒等于 1 秒。
+// 【调参区】 ===== 后轮升降（19 上升，1A 和 1E 下降）。先量准第一项，再调距离和时间。=====
+#define LIFT_LEAD_UM       4000U   // 【最新改动】 电机转一圈，后轮下降多少微米。3 mm 填 3000，2.5 mm 填 2500。
+#define LIFT_DISTANCE_MM     100U   // 【最新改动】 从当前位置最多升降多少毫米。10 厘米填 100，7 厘米填 70。
+#define LIFT_TIME_MS       4000U   // 【最新改动】 一次升降的总时间上限，含加减速。行程不变时用时越短越快，4 秒填 4000，5 秒填 5000。
+#define LIFT_RAMP_MS        400U   // 【最新改动】 起步加速、正常到位前减速各用多少毫秒。400 表示两端各用 0.4 秒，松手则直接停。
 #define STEP_PER_TURN     1600U    // 【最新改动】照抄驱动器的 Pulse/rev。1.8 度电机用 8 细分（S123)，一圈是 200 × 8 个脉冲。4细分，转得更快
 /* USER CODE END PD */
 
@@ -60,14 +62,22 @@
 #define STEP_DIR_PIN      GPIO_PIN_1 // 【最新改动】PA1 接 DIR+，共阴接法下两个负端接信号地。
 #define STEP_FORWARD      1          // 【最新改动】正转，PA1 输出低电平。
 #define STEP_REVERSE      (-1)       // 【最新改动】反转，PA1 输出高电平。
-#define STEP_CONTINUOUS   0U         // 【最新改动】不用数步，等手机发停止指令或超时。
-// 【最新改动】每圈脉冲数乘以角度，再除以 360。先加 180 是为了四舍五入到整数个脉冲。
-#define STEP_MOVE_PULSES  ((STEP_PER_TURN * STEP_ANGLE_DEG + 180U) / 360U) // 【最新改动】转四分之一圈，默认发 400 个脉冲。
-#if STEP_HALF_MS < 1 || STEP_PER_TURN < 1 || STEP_ANGLE_DEG < 1 || STEP_MOVE_PULSES < 1  // 【最新改动】0 个脉冲会被当成连续转。
-#error "Check STEP_HALF_MS, STEP_PER_TURN and STEP_ANGLE_DEG" // 【最新改动】每项都要为正，角度至少要能走一步。
-#elif STEP_TIMEOUT_MS < 1 || 2 * STEP_HALF_MS * STEP_MOVE_PULSES >= STEP_TIMEOUT_MS // 【最新改动】定角动作要能在超时前完成。
-#error "Reduce STEP_ANGLE_DEG or STEP_HALF_MS, or check STEP_TIMEOUT_MS" // 【最新改动】避免还没转够就被超时叫停。
-#endif // 【最新改动】参数检查结束。
+#define LIFT_RESERVE_MS 50U // 【最新改动】 在总时间内预留 50 毫秒，给定时器取整和最后一个脉冲收尾。
+#if STEP_PER_TURN < 1 || LIFT_LEAD_UM < 1 || LIFT_DISTANCE_MM < 1 // 【最新改动】 检查每圈脉冲数、每圈移动量和单次行程。
+#error "Check STEP_PER_TURN, LIFT_LEAD_UM and LIFT_DISTANCE_MM" // 【最新改动】 这三项都必须大于 0。
+#elif LIFT_RAMP_MS < 1 || LIFT_TIME_MS <= LIFT_RESERVE_MS + 2ULL * LIFT_RAMP_MS // 【最新改动】 扣掉预留、加速、减速后，还要有匀速时间。
+#error "Check LIFT_RAMP_MS and LIFT_TIME_MS" // 【最新改动】 加减速时间要大于 0，总时间要足够长。
+#endif // 【最新改动】 参数不合理就让编译器报错，避免把错误设置烧进小车。
+// 【最新改动】 毫米乘 1000 变成微米，先乘每圈脉冲数再除以导程，保留不足一圈的行程。
+#define LIFT_PULSES ((LIFT_DISTANCE_MM * 1000ULL * STEP_PER_TURN + LIFT_LEAD_UM / 2U) / LIFT_LEAD_UM) // 【最新改动】 四舍五入。100 mm 行程、4 mm 导程、每圈 1600 个脉冲，共 40000 步。
+#define LIFT_RUN_MS (LIFT_TIME_MS - LIFT_RESERVE_MS) // 【最新改动】 计划用 3950 毫秒走完整段，脉冲发够就停。
+#define LIFT_AVG_HZ (LIFT_PULSES * 1000ULL / LIFT_RUN_MS) // 【最新改动】 每秒平均需要多少个脉冲。
+#define LIFT_START_HZ ((LIFT_AVG_HZ < 500U) ? LIFT_AVG_HZ : 500U) // 【最新改动】 从原来的慢速起步，短行程可以更慢。
+// 【最新改动】 加速和减速各走一段斜坡。两段合起来相当于一段起步速度加一段最高速度。
+#define LIFT_TOP_HZ ((LIFT_PULSES * 1000ULL - LIFT_START_HZ * LIFT_RAMP_MS) / (LIFT_RUN_MS - LIFT_RAMP_MS)) // 【最新改动】
+#if LIFT_START_HZ < 140U || LIFT_TOP_HZ > 20000U || LIFT_PULSES > 0xFFFFFFFFULL // 【最新改动】
+#error "Lift rate out of range: check lead, distance, time and pulse/rev" // 【最新改动】 防止定时器溢出或中断过密。
+#endif // 【最新改动】
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
@@ -87,9 +97,10 @@ static volatile int16_t pendingAngle = -1;
 static volatile int8_t clawDir = 0;        // 夹爪状态，对应carMoving小车运动状态。1 表示连续加，-1 表示连续减，0 表示保持当前角度。
 static volatile uint32_t clawStepTick = 0; // 上次调了 1 度的时刻，只用来算下一步，不会延长蓝牙断连保护超时。
 static volatile uint32_t clawWaitMs = 0;   // 从上一步算起，要等多少毫秒才可以再调 1 度。
-static volatile int8_t stepperDir = 0;                 // 【最新改动】蓝牙给出方向，1 正转，-1 反转，0 停止。
-static volatile uint32_t stepsLeft = 0;                // 【最新改动】转动时，正数表示还剩几步，0 表示连续转。
 static volatile uint32_t stepperCmdTick = 0;           // 【最新改动】单独记时间，开车或调夹爪不会让步进电机一直转。
+static volatile uint32_t liftLeft = 0; // 【最新改动】 升降还要发几个脉冲，减到 0 就停车。
+static volatile uint8_t liftLocked = 0; // 【最新改动】 按一次只走一段，停稳后用 1B 或 05 允许下一次。
+static volatile uint8_t pulHigh = 0;                        // 【最新改动】1 表示这一个脉冲还没结束。
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -433,53 +444,71 @@ static void Stepper_Init(void)                         // 【最新改动】上�
     GPIO_InitTypeDef pin = {0};                        // 【最新改动】只配置 PA0 和 PA1，保留车轮和夹爪的引脚。
     pin.Pin = STEP_PUL_PIN | STEP_DIR_PIN;             // 【最新改动】两个引脚都用普通输出模式。
     pin.Mode = GPIO_MODE_OUTPUT_PP;                    // 【最新改动】推挽输出，可以主动拉高和拉低。
-    pin.Speed = GPIO_SPEED_FREQ_LOW;                   // 【最新改动】这里设置引脚翻转速度，电机转速由 STEP_HALF_MS 决定。
+    pin.Speed = GPIO_SPEED_FREQ_LOW;                   // 【最新改动】这里设置引脚翻转速度，电机转速由 TIM4 发脉冲的频率决定。
     HAL_GPIO_WritePin(GPIOA, pin.Pin, GPIO_PIN_RESET); // 【最新改动】先准备低电平，避免启动时误发脉冲。
     HAL_GPIO_Init(GPIOA, &pin);                        // 【最新改动】再将两个脚切换为输出。
+    __HAL_RCC_TIM4_CLK_ENABLE(); // 【最新改动】 TIM1、2、3 留给舵机和车轮，TIM4 只负责后轮升降。
+    TIM4->CR1 = TIM_CR1_ARPE | TIM_CR1_URS; // 【最新改动】 先不开表。新周期在下次溢出时生效，手动更新时不产生中断。
+    TIM4->PSC = 3U; // 【最新改动】 本工程 TIM4 时钟 72 MHz，除以 4 后每秒计数 1800 万次。
+    TIM4->SR = 0U; // 【最新改动】 清除旧标志。
+    TIM4->DIER = TIM_DIER_UIE; // 【最新改动】 每到一个半周期，请求一次中断。
+    HAL_NVIC_SetPriority(TIM4_IRQn, 0, 0); // 【最新改动】 和串口、SysTick 同级，避免三者互相打断。
+    HAL_NVIC_EnableIRQ(TIM4_IRQn); // 【最新改动】 收到 19、1A 或 1E 后才启动计数。
 }                                                      // 【最新改动】空闲时 PUL 保持低电平。
-static void Stepper_Start(int8_t dir, uint32_t pulses) // 【最新改动】蓝牙收完一个字节只登记任务，不在串口里等电机转完。
-{                                                      // 【最新改动】只在空闲时接收定量指令，防止连发时不停重算剩余步数。
-    if (pulses != STEP_CONTINUOUS && stepperDir != 0) return; // 【最新改动】想中途换成定量动作，先发 1B 停下。
-    stepperCmdTick = HAL_GetTick();                    // 【最新改动】连发同一个连续转动指令可以续时。
-    stepsLeft = pulses;                                // 【最新改动】传 0 连续转，传 400 就只走 400 步。
-    stepperDir = dir;                                  // 【最新改动】交给下面的毫秒时钟逐步执行。
-}                                                      // 【最新改动】立刻返回，手机仍然能发停止指令。
-static void Stepper_Stop(void)                         // 【最新改动】松手、全停、超时和转够角度都走这里。
-{                                                      // 【最新改动】
-    stepperDir = 0;                                    // 【最新改动】不再发新脉冲，已经拉高的 PA0 由 Stepper_Tick 收尾。
-}                                                      // 【最新改动】
-void Stepper_Tick(void)                                // 【最新改动】由 SysTick 每毫秒调用一次，每次最多改变一次引脚电平。
-{                                                      // 【最新改动】串口 1 和 SysTick 在本工程里抢占优先级相同。
-    static int8_t currentDir = 0;                      // 【最新改动】记住上次实际写到 DIR 的方向。
-    static uint8_t pulHigh = 0;                        // 【最新改动】1 表示这一个脉冲还没结束。
-    static uint32_t lastEdge = 0;                      // 【最新改动】上次改变 PUL 或 DIR 的时间。
-    uint32_t now = HAL_GetTick();                      // 【最新改动】时间单位是毫秒。
-    if (stepperDir != 0 && now - stepperCmdTick >= STEP_TIMEOUT_MS) // 【最新改动】步进电机单独执行原来的 4 秒超时保护。
-        Stepper_Stop();                                // 【最新改动】松手码丢失时也能停止。
-    if (stepperDir == 0 && !pulHigh) return;           // 【最新改动】已经停稳，上电时也走这里。刚刚超时，禁止产生新的上升沿。
-    if (now - lastEdge < STEP_HALF_MS) return;         // 【最新改动】时间还没到，下次再来，不用延时等待。
-    lastEdge = now;                                    // 【最新改动】从这里开始计时。下面三件事每次只做一件。
-    // 【最新改动】第一件，上一拍拉高了 PA0，这一拍就拉低。
-    if (pulHigh) {                                     // 【最新改动】收到停止或反转指令时，也先把当前脉冲发完整。
-        HAL_GPIO_WritePin(GPIOA, STEP_PUL_PIN, GPIO_PIN_RESET); // 【最新改动】PA0 拉低。
-        pulHigh = 0;                                   // 【最新改动】接下来留出低电平时间。
-        return;                                        // 【最新改动】这一次不再发新脉冲。
-    }                                                  // 【最新改动】此时 PUL 已经为低。
-    // 【最新改动】第二件，方向变了就只改 PA1。等一个半周期再发脉冲，避免方向和脉冲同时变化。
-    if (currentDir != stepperDir) {                    // 【最新改动】第一次启动或中途换向，先设置方向。
-        currentDir = stepperDir;                       // 【最新改动】记录即将输出的方向。
-        GPIO_PinState level = (currentDir == STEP_FORWARD) ? GPIO_PIN_RESET : GPIO_PIN_SET; // 【最新改动】沿用参考工程的约定，正转时 PA1 为低。
-        HAL_GPIO_WritePin(GPIOA, STEP_DIR_PIN, level); // 【最新改动】先让驱动器知道往哪边走。
-        return;                                        // 【最新改动】改方向不算走了一步。
-    }                                                  // 【最新改动】方向已经稳定，可以开始下一步。
-    // 【最新改动】第三件，发一步。定角转动才需要数步。
-    HAL_GPIO_WritePin(GPIOA, STEP_PUL_PIN, GPIO_PIN_SET); // 【最新改动】PA0 拉高，开始一个新脉冲。
-    pulHigh = 1;                                       // 【最新改动】从现在开始保持高电平。下次到点要把 PA0 拉低。
-    if (stepsLeft > 0) {                               // 【最新改动】只有定量转动才需要倒数。
-        stepsLeft--;                                   // 【最新改动】每个上升沿只减一次。
-        if (stepsLeft == 0) Stepper_Stop();            // 【最新改动】最后一步已发出，下次只收尾。
-    }                                                  // 【最新改动】连续模式一直等停止指令或超时。
-}                                                      // 【最新改动】一次时钟处理结束。
+static void Lift_SetSpeed(uint32_t hz) // 【最新改动】 hz 是每秒发多少个完整脉冲。
+{ // 【最新改动】
+    TIM4->ARR = 9000000U / hz - 1U; // 【最新改动】 一个脉冲要翻转两次 PA0，所以用 1800 万的一半。
+} // 【最新改动】
+static void Lift_Start(int8_t dir) // 【最新改动】 两个方向共用同一条加减速曲线，只有 PA1 的电平不同。
+{ // 【最新改动】
+    if (liftLocked || (TIM4->CR1 & TIM_CR1_CEN)) return; // 【最新改动】 连发不会增加行程，换方向前先松手。
+    liftLocked = 1; // 【最新改动】 完成后保持锁定，避免按键连发又启动。
+    HAL_GPIO_WritePin(GPIOA, STEP_DIR_PIN, dir == STEP_FORWARD ? GPIO_PIN_RESET : GPIO_PIN_SET); // 【最新改动】 PA1 低电平正转上升，高电平反转下降。
+    liftLeft = LIFT_PULSES; // 【最新改动】 只在起步时装入一次总步数。
+    stepperCmdTick = HAL_GetTick(); // 【最新改动】 从现在开始计时，其他按键不能延长本次升降。
+    Lift_SetSpeed(LIFT_START_HZ); // 【最新改动】 先慢速起步，也给方向信号留出稳定时间。
+    TIM4->EGR = TIM_EGR_UG; // 【最新改动】 装入分频和周期，并让计数器从零开始。
+    TIM4->CR1 |= TIM_CR1_CEN; // 【最新改动】 开始计时，第一个半周期结束才发第一步。
+} // 【最新改动】
+static void Lift_UpdateSpeed(uint32_t elapsed) // 【最新改动】 每毫秒算一次速度，具体的脉冲由 TIM4 发。
+{ // 【最新改动】
+    uint32_t ramp = LIFT_RAMP_MS; // 【最新改动】 中间匀速时用完整的斜坡高度。
+    uint32_t hz; // 【最新改动】
+    if (elapsed >= LIFT_TIME_MS) { // 【最新改动】 即使脉冲没有发完，到时间也要停。
+        liftLeft = 0; // 【最新改动】
+        return; // 【最新改动】
+    } // 【最新改动】
+    if (elapsed < LIFT_RAMP_MS) ramp = elapsed; // 【最新改动】 刚起步，速度逐渐增加。
+    if (elapsed >= LIFT_RUN_MS) ramp = 0; // 【最新改动】 末尾只用起步速度补足取整相差的几步。
+    else if (LIFT_RUN_MS - elapsed < LIFT_RAMP_MS) ramp = LIFT_RUN_MS - elapsed; // 【最新改动】 快停时逐渐减速。
+    hz = LIFT_START_HZ + (uint32_t)(LIFT_TOP_HZ - LIFT_START_HZ) * ramp / LIFT_RAMP_MS; // 【最新改动】
+    Lift_SetSpeed(hz); // 【最新改动】
+} // 【最新改动】
+void Lift_Pulse(void) // 【最新改动】 TIM4 每次中断只处理半个脉冲，不在这里等待。
+{ // 【最新改动】
+    if (!(TIM4->CR1 & TIM_CR1_CEN)) return; // 【最新改动】 已经停车，忽略残留中断。
+    if (pulHigh) { // 【最新改动】 前半拍已拉高，即使刚收到停止命令也要把这个脉冲发完整。
+        HAL_GPIO_WritePin(GPIOA, STEP_PUL_PIN, GPIO_PIN_RESET); // 【最新改动】
+        pulHigh = 0; // 【最新改动】
+    } else if (liftLeft > 0) { // 【最新改动】 只在上升沿记一步。
+        HAL_GPIO_WritePin(GPIOA, STEP_PUL_PIN, GPIO_PIN_SET); // 【最新改动】
+        pulHigh = 1; // 【最新改动】
+        liftLeft--; // 【最新改动】
+        return; // 【最新改动】 先保持高电平，下一次中断再拉低。
+    } // 【最新改动】
+    if (liftLeft == 0) TIM4->CR1 &= ~TIM_CR1_CEN; // 【最新改动】 停表，PA0 保持低电平。
+} // 【最新改动】
+static void Stepper_Stop(void) // 【最新改动】 收到 1B 或 05，停止本次升降并允许下一次按键。
+{ // 【最新改动】
+    liftLeft = 0; // 【最新改动】 不再发新脉冲，TIM4 会把已经拉高的 PA0 拉低。
+    liftLocked = 0; // 【最新改动】 到位后必须松手或按停止键，连发不能多走一段。
+} // 【最新改动】
+void Stepper_Tick(void) // 【最新改动】 SysTick 每毫秒检查一次用时，TIM4 负责发脉冲。
+{ // 【最新改动】
+    if (TIM4->CR1 & TIM_CR1_CEN) { // 【最新改动】 只有升降过程中才需要调速和检查超时。
+        Lift_UpdateSpeed(HAL_GetTick() - stepperCmdTick); // 【最新改动】 传入这次升降已经过了多少毫秒。
+    } // 【最新改动】
+} // 【最新改动】
 /* USER CODE END 0 */
 
 /**
@@ -790,11 +819,10 @@ void Bluetooth_ProcessTimer(void) {                // [新改动] 串口先收�
                 ClawStep(-1, CLAW_HOLD_MS);    // 先减 1 度，再等 400 毫秒。
                 return;                         // 后面交给主循环，随时可以松手。
 
-            case 0x19: Stepper_Start(STEP_FORWARD, STEP_CONTINUOUS);  return; // 【最新改动】按住正转，松手发 1B。
-            case 0x1A: Stepper_Start(STEP_REVERSE, STEP_CONTINUOUS);  return; // 【最新改动】按住反转，松手发 1B。
+            case 0x19: Lift_Start(STEP_FORWARD); return; // 【最新改动】按住正转，松手发 1B。上升速度和 1A 相同。
+            case 0x1A: Lift_Start(STEP_REVERSE); return; // 【最新改动】按住反转，松手发 1B。和 1E 共用 TIM4，长按最多走一段。
             case 0x1B: Stepper_Stop();                                return; // 【最新改动】单独停步进电机，不打断车轮和夹爪。
-            case 0x1C: Stepper_Start(STEP_FORWARD, STEP_MOVE_PULSES); return; // 【最新改动】默认单击正转 90 度。
-            case 0x1D: Stepper_Start(STEP_REVERSE, STEP_MOVE_PULSES); return; // 【最新改动】默认单击反转 90 度。
+            case 0x1E: Lift_Start(STEP_REVERSE); return; // 【最新改动】 兼容原来的单次下降，关闭连发，松手留空。
             default: return; // 未知指令直接忽略
 						//return：直接结束当前函数，不继续执行 switch 后面的代码
         }

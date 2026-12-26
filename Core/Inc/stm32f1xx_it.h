@@ -59,6 +59,7 @@ void SysTick_Handler(void);
 void USART1_IRQHandler(void);
 /* USER CODE BEGIN EFP */
 
+void TIM4_IRQHandler(void); // 【最新改动】 TIM4 更新中断。
 /* USER CODE END EFP */
 
 #ifdef __cplusplus

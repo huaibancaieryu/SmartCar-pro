@@ -218,5 +218,12 @@ void USART1_IRQHandler(void)
 
 /* USER CODE BEGIN 1 */
 
+void TIM4_IRQHandler(void) // 【最新改动】 后轮升降共用，每个脉冲会进来两次。
+{ // 【最新改动】
+    if (TIM4->SR & TIM_SR_UIF) { // 【最新改动】
+        TIM4->SR = 0U; // 【最新改动】 TIM4 只用更新中断，先清标志再处理引脚。
+        Lift_Pulse(); // 【最新改动】
+    } // 【最新改动】
+} // 【最新改动】
 /* USER CODE END 1 */
 /************************ (C) COPYRIGHT STMicroelectronics *****END OF FILE****/
